@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>EV Pack Monitor — Telemetry Unit Tests</title>
+  <style>
+    body { font-family: ui-monospace, monospace; background: #0b0f14; color: #e2e8f0; padding: 24px; }
+    .pass { color: #10d9a0; }
+    .fail { color: #ef4444; }
+    pre { line-height: 1.5; }
+  </style>
+</head>
+<body>
+  <h2>EV Pack Monitor — Physics &amp; Telemetry Invariant Tests</h2>
+  <pre id="results"></pre>
+
+  <script src="../js/telemetry-model.js"></script>
+  <script>
+    const out = document.getElementById('results');
+    let passed = 0;
+    let failed = 0;
+
+    function assert(cond, msg) {
+      if (cond) {
+        passed++;
+        out.innerHTML += `<div class="pass">PASS: ${msg}</div>`;
+      } else {
+        failed++;
+        out.innerHTML += `<div class="fail">FAIL: ${msg}</div>`;
+      }
+    }
+
+    const {
+      EVTelemetryEngine,
+      getDcChargeCurveKw,
+      estimateRangeKm,
+      getCellOcv,
+      parseTelemetryCsv,
+      VEHICLE_PROFILES,
+    } = window.EVTelemetry;
+
+    // 1. OCV monotonicity
+    assert(getCellOcv(80, 'nmc') > getCellOcv(40, 'nmc'), 'NMC OCV increases monotonically with SoC');
+    assert(getCellOcv(95, 'lfp') > getCellOcv(20, 'lfp'), 'LFP OCV increases monotonically with SoC');
+
+    // 2. DC charge taper
+    const nmc = VEHICLE_PROFILES['long-range-nmc'];
+    const kwAt30 = getDcChargeCurveKw(30, 25, nmc);
+    const kwAt85 = getDcChargeCurveKw(85, 25, nmc);
+    assert(kwAt30 > kwAt85 * 2, `DC fast charge tapers at high SoC (${kwAt30.toFixed(1)} kW vs ${kwAt85.toFixed(1)} kW)`);
+
+    // 3. Cold weather range penalty
+    const rangeWarm = estimateRangeKm(80, 21, 90, nmc);
+    const rangeCold = estimateRangeKm(80, -10, 90, nmc);
+    assert(rangeWarm > rangeCold, `Cold ambient (-10°C) reduces range (${rangeCold.toFixed(0)} km < ${rangeWarm.toFixed(0)} km)`);
+
+    // 4. Engine integration & SoC conservation
+    const eng = new EVTelemetryEngine();
+    const initialSoc = eng.soc;
+    eng.setMode('sport');
+    for (let i = 0; i < 60; i++) eng.step(0.05);
+    assert(eng.soc < initialSoc, 'Sport discharge lowers SoC over time');
+
+    eng.setMode('dc-fast');
+    const socBeforeCharge = eng.soc;
+    for (let i = 0; i < 60; i++) eng.step(0.05);
+    assert(eng.soc > socBeforeCharge, 'DC fast charge increases SoC over time');
+
+    // 5. Fault injection increases deltaMv
+    const snapClean = eng.getSnapshot();
+    eng.simulateImbalance = true;
+    eng.recomputeInstantaneous(0.016);
+    const snapFault = eng.getSnapshot();
+    assert(snapFault.deltaMv > snapClean.deltaMv, `Imbalance fault raises cell delta (${snapFault.deltaMv} mV > ${snapClean.deltaMv} mV)`);
+
+    // 6. CSV export & round-trip replay parsing
+    const csv = eng.exportCsv();
+    assert(csv.startsWith('Elapsed_s,SoC_pct,Power_kW,Pack_Voltage_V,Pack_Temp_C'), 'CSV header matches schema');
+    const parsed = parseTelemetryCsv(csv);
+    assert(parsed.ok && parsed.rows.length > 5, `CSV parser round-trips exported rows (${parsed.rows.length})`);
+
+    // 7. Sample drive cycle replay activates and advances
+    eng.startSampleDriveCycle();
+    assert(eng.replay.active === true, 'Sample drive cycle activates replay mode');
+    eng.step(0.1);
+    assert(eng.replay.elapsed > 0, 'Replay clock advances on step()');
+
+    out.innerHTML += `\nSummary: ${passed} passed, ${failed} failed.`;
+  </script>
+</body>
+</html>
