@@ -108,8 +108,10 @@
       this._renderLiveChart(snapshot, units);
       if (this.activeCurve === 'charge') {
         this._renderChargeCurve(snapshot);
-      } else {
+      } else if (this.activeCurve === 'range') {
         this._renderRangeCurve(snapshot, units);
+      } else {
+        this._renderHppcCurve(snapshot);
       }
     }
 
@@ -519,6 +521,143 @@
           this.curveTooltip.textContent = `${spdDisp} ${spdUnit} → ${Math.round(rHover)} ${units.dist}`;
           this.curveTooltip.style.left = `${hoverX}px`;
           this.curveTooltip.style.top = `${Math.max(24, yHover)}px`;
+          this.curveTooltip.classList.remove('hidden');
+        } else {
+          this.curveTooltip.classList.add('hidden');
+        }
+      }
+    }
+
+    _renderHppcCurve(snapshot) {
+      if (!this.curveCanvas) return;
+      const { ctx, width, height } = setupCanvas(this.curveCanvas);
+      ctx.clearRect(0, 0, width, height);
+
+      const colors = getThemeColors();
+      const pad = { top: 14, right: 16, bottom: 24, left: 58 };
+      const plotW = width - pad.left - pad.right;
+      const plotH = height - pad.top - pad.bottom;
+
+      const maxY = Math.ceil((snapshot.profile.maxDischargeKw * 1.1) / 50) * 50;
+      const samples = [];
+      for (let s = 0; s <= 100; s += 2) {
+        const res = global.EVTelemetry.getHppcPowerLimits(
+          s,
+          snapshot.packTempC,
+          snapshot.profile
+        );
+        samples.push({
+          soc: s,
+          instKw: res.instPowerKw,
+          pulse10sKw: res.pulse10sPowerKw,
+        });
+      }
+
+      ctx.font = '10px "JetBrains Mono", monospace';
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'middle';
+      for (let i = 0; i <= 4; i++) {
+        const t = i / 4;
+        const y = pad.top + plotH * (1 - t);
+        ctx.strokeStyle = colors.grid;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(pad.left, y);
+        ctx.lineTo(width - pad.right, y);
+        ctx.stroke();
+        ctx.fillStyle = colors.textMuted;
+        ctx.fillText(`${Math.round(maxY * t)}kW`, pad.left - 6, y);
+      }
+
+      ctx.textAlign = 'center';
+      [0, 20, 50, 80, 100].forEach((s) => {
+        const x = pad.left + (s / 100) * plotW;
+        ctx.fillStyle = colors.textMuted;
+        ctx.fillText(`${s}%`, x, height - 8);
+      });
+
+      const instPts = samples.map((p) => ({
+        x: pad.left + (p.soc / 100) * plotW,
+        y: pad.top + plotH * (1 - p.instKw / maxY),
+      }));
+      const pulse10sPts = samples.map((p) => ({
+        x: pad.left + (p.soc / 100) * plotW,
+        y: pad.top + plotH * (1 - p.pulse10sKw / maxY),
+      }));
+
+      // Subtle fill under 10s pulse envelope
+      const grad = ctx.createLinearGradient(0, pad.top, 0, pad.top + plotH);
+      grad.addColorStop(0, hexToRgba(colors.cyan, 0.2));
+      grad.addColorStop(1, hexToRgba(colors.cyan, 0.0));
+      drawSmoothLine(ctx, pulse10sPts);
+      ctx.lineTo(pulse10sPts[pulse10sPts.length - 1].x, pad.top + plotH);
+      ctx.lineTo(pulse10sPts[0].x, pad.top + plotH);
+      ctx.closePath();
+      ctx.fillStyle = grad;
+      ctx.fill();
+
+      // Solid Instantaneous (0.1s) curve
+      drawSmoothLine(ctx, instPts);
+      ctx.strokeStyle = colors.accent;
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+
+      // Dashed 10s Pulse (HPPC) curve
+      ctx.save();
+      ctx.setLineDash([5, 4]);
+      drawSmoothLine(ctx, pulse10sPts);
+      ctx.strokeStyle = colors.cyan;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.restore();
+
+      // Current SoC live markers
+      const curLimits = global.EVTelemetry.getHppcPowerLimits(
+        snapshot.soc,
+        snapshot.packTempC,
+        snapshot.profile
+      );
+      const curX = pad.left + (snapshot.soc / 100) * plotW;
+      const curYInst = pad.top + plotH * (1 - curLimits.instPowerKw / maxY);
+      const curY10s = pad.top + plotH * (1 - curLimits.pulse10sPowerKw / maxY);
+
+      ctx.beginPath();
+      ctx.arc(curX, curYInst, 4, 0, Math.PI * 2);
+      ctx.fillStyle = colors.accent;
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(curX, curY10s, 4, 0, Math.PI * 2);
+      ctx.fillStyle = colors.cyan;
+      ctx.fill();
+
+      if (this.curveHoverRatio !== null && this.curveHoverRatio !== undefined && this.curveTooltip) {
+        const hoverX = this.curveHoverRatio * width;
+        if (hoverX >= pad.left && hoverX <= width - pad.right) {
+          const socHover = Math.max(0, Math.min(100, ((hoverX - pad.left) / plotW) * 100));
+          const h = global.EVTelemetry.getHppcPowerLimits(
+            socHover,
+            snapshot.packTempC,
+            snapshot.profile
+          );
+          const yInst = pad.top + plotH * (1 - h.instPowerKw / maxY);
+          const y10s = pad.top + plotH * (1 - h.pulse10sPowerKw / maxY);
+
+          ctx.beginPath();
+          ctx.arc(hoverX, yInst, 4, 0, Math.PI * 2);
+          ctx.fillStyle = colors.textPrimary;
+          ctx.fill();
+
+          ctx.beginPath();
+          ctx.arc(hoverX, y10s, 4, 0, Math.PI * 2);
+          ctx.fillStyle = colors.textPrimary;
+          ctx.fill();
+
+          this.curveTooltip.textContent = `${socHover.toFixed(0)}% SoC → Inst ${Math.round(
+            h.instPowerKw
+          )} kW · 10s ${Math.round(h.pulse10sPowerKw)} kW`;
+          this.curveTooltip.style.left = `${hoverX}px`;
+          this.curveTooltip.style.top = `${Math.max(24, yInst)}px`;
           this.curveTooltip.classList.remove('hidden');
         } else {
           this.curveTooltip.classList.add('hidden');

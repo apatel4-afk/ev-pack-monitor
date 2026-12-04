@@ -2,7 +2,8 @@
  * EV Battery & BMS Physics Simulation Model
  * Pure, framework-free analytical telemetry engine modeling:
  * - Chemistry-specific OCV vs. SoC curves (NMC 811, LFP, 800V Performance)
- * - Internal resistance & temperature-dependent voltage sag (V = OCV - I * R)
+ * - 2-RC Thevenin ECM transient polarization sag (R0 + R1||C1 + R2||C2)
+ * - HPPC instantaneous (0.1s) vs. 10-second pulse power capability mapping
  * - CC-CV DC Fast Charging taper curve & ETA calculations
  * - Regenerative braking derating (cold temp & high SoC limits)
  * - 16-module pack cell voltage & thermal balance simulation
@@ -28,6 +29,11 @@
       maxAcChargeKw: 11.0,
       maxDischargeKw: 310,
       baseInternalResistanceOhm: 0.042,
+      rc1ResistanceOhm: 0.014,
+      tau1Seconds: 2.2,
+      rc2ResistanceOhm: 0.022,
+      tau2Seconds: 18.0,
+      maxPeakCurrentA: 820,
       sohPercent: 97.4,
       cycleCount: 184,
       totalThroughputMwh: 14.2,
@@ -49,6 +55,11 @@
       maxAcChargeKw: 22.0,
       maxDischargeKw: 520,
       baseInternalResistanceOhm: 0.068,
+      rc1ResistanceOhm: 0.022,
+      tau1Seconds: 2.0,
+      rc2ResistanceOhm: 0.034,
+      tau2Seconds: 16.0,
+      maxPeakCurrentA: 720,
       sohPercent: 98.8,
       cycleCount: 92,
       totalThroughputMwh: 8.6,
@@ -70,6 +81,11 @@
       maxAcChargeKw: 11.0,
       maxDischargeKw: 210,
       baseInternalResistanceOhm: 0.051,
+      rc1ResistanceOhm: 0.018,
+      tau1Seconds: 2.5,
+      rc2ResistanceOhm: 0.029,
+      tau2Seconds: 20.0,
+      maxPeakCurrentA: 640,
       sohPercent: 99.1,
       cycleCount: 140,
       totalThroughputMwh: 7.9,
@@ -164,7 +180,7 @@
   }
 
   /**
-   * Computes thermal & aging multiplier for internal resistance.
+   * Computes thermal & aging multiplier for internal ohmic resistance (R0).
    * Cold temperatures significantly increase Li-ion internal impedance.
    */
   function getInternalResistanceOhm(profile, packTempC) {
@@ -177,6 +193,96 @@
       tempFactor = 1 + (packTempC - 40) * 0.015;
     }
     return profile.baseInternalResistanceOhm * sohFactor * tempFactor;
+  }
+
+  /**
+   * Computes 2-RC Thevenin ECM parameters (R0, R1, R2, tau1, tau2) across SoC and pack temp.
+   * Diffusion / charge-transfer RC branches exhibit stronger cold-temperature and edge-SoC growth.
+   */
+  function getEcmParameters(profile, socPercent, packTempC) {
+    const r0 = getInternalResistanceOhm(profile, packTempC);
+    const sohFactor = 100 / Math.max(profile.sohPercent, 60);
+    const soc = clamp(socPercent, 0, 100);
+
+    let rcTempFactor = 1.0;
+    if (packTempC < 25) {
+      rcTempFactor = 1 + Math.pow((25 - packTempC) / 16, 1.8) * 1.45;
+    } else if (packTempC > 42) {
+      rcTempFactor = 1 + (packTempC - 42) * 0.02;
+    }
+
+    let socEdgeFactor = 1.0;
+    if (soc < 20) {
+      socEdgeFactor = 1 + ((20 - soc) / 20) * 0.48;
+    } else if (soc > 90) {
+      socEdgeFactor = 1 + ((soc - 90) / 10) * 0.25;
+    }
+
+    return {
+      r0,
+      r1: (profile.rc1ResistanceOhm || r0 * 0.33) * sohFactor * rcTempFactor * socEdgeFactor,
+      r2: (profile.rc2ResistanceOhm || r0 * 0.52) * sohFactor * rcTempFactor * socEdgeFactor,
+      tau1: profile.tau1Seconds || 2.2,
+      tau2: profile.tau2Seconds || 18.0,
+    };
+  }
+
+  /**
+   * Effective HPPC pulse resistance after pulse duration dtPulse seconds:
+   * R_pulse(dt) = R0 + R1*(1 - exp(-dt/tau1)) + R2*(1 - exp(-dt/tau2)).
+   */
+  function getHppcPulseResistanceOhm(profile, socPercent, packTempC, pulseSeconds) {
+    const ecm = getEcmParameters(profile, socPercent, packTempC);
+    const dt = Math.max(0, pulseSeconds);
+    return (
+      ecm.r0 +
+      ecm.r1 * (1 - Math.exp(-dt / ecm.tau1)) +
+      ecm.r2 * (1 - Math.exp(-dt / ecm.tau2))
+    );
+  }
+
+  /**
+   * Maps HPPC discharge power capability (kW) for instantaneous (0.1s) and 10-second pulses
+   * across SoC and pack temperature, respecting cell/pack V_min cutoff and thermal current bounds.
+   */
+  function getHppcPowerLimits(socPercent, packTempC, profile) {
+    const soc = clamp(socPercent, 0, 100);
+    const packOcv = getCellOcv(soc, profile.chemistryType) * profile.seriesCells;
+    const rInstOhm = getHppcPulseResistanceOhm(profile, soc, packTempC, 0.1);
+    const r10sOhm = getHppcPulseResistanceOhm(profile, soc, packTempC, 10.0);
+    const voltageHeadroom = Math.max(0, packOcv - profile.minVoltage);
+
+    // Cold and over-temperature current derating
+    let thermalCurrentFactor = 1.0;
+    if (packTempC < 12) {
+      thermalCurrentFactor = clamp(0.35 + ((packTempC + 15) / 27) * 0.65, 0.3, 1.0);
+    } else if (packTempC > 48) {
+      thermalCurrentFactor = clamp(1.0 - (packTempC - 48) * 0.06, 0.45, 1.0);
+    }
+
+    const peakCurrentCap = (profile.maxPeakCurrentA || 750) * thermalCurrentFactor;
+    const pulse10sCurrentCap = peakCurrentCap * 0.82;
+
+    const instCurrentA = Math.min(peakCurrentCap, voltageHeadroom / Math.max(rInstOhm, 0.005));
+    const pulse10sCurrentA = Math.min(pulse10sCurrentCap, voltageHeadroom / Math.max(r10sOhm, 0.005));
+
+    const vEndInst = Math.max(profile.minVoltage, packOcv - instCurrentA * rInstOhm);
+    const vEnd10s = Math.max(profile.minVoltage, packOcv - pulse10sCurrentA * r10sOhm);
+
+    const instPowerKw = Math.min(profile.maxDischargeKw, (vEndInst * instCurrentA) / 1000);
+    const pulse10sPowerKw = Math.min(
+      profile.maxDischargeKw * 0.85,
+      (vEnd10s * pulse10sCurrentA) / 1000
+    );
+
+    return {
+      r0Ohm: rInstOhm,
+      r10sOhm,
+      instPowerKw: Math.max(0, instPowerKw),
+      pulse10sPowerKw: Math.max(0, Math.min(instPowerKw, pulse10sPowerKw)),
+      instCurrentA,
+      pulse10sCurrentA,
+    };
   }
 
   /**
@@ -350,10 +456,15 @@
       this.simulateThermalStress = false;
       this.elapsedSeconds = 0;
 
-      // Instantaneous derived state
+      // Instantaneous derived state + 2-RC polarization voltages (Vp1 fast, Vp2 slow)
       this.powerKw = 11.5;
       this.packVoltage = 398.4;
+      this.packOcvV = 400.0;
       this.packCurrent = 28.9;
+      this.vp1 = 0.25;
+      this.vp2 = 0.35;
+      this.ohmicSagV = 1.2;
+      this.rcSagV = 0.6;
       this.speedKmh = 48;
       this.efficiencyWhKm = 158;
       this.cRate = 0.15;
@@ -415,7 +526,9 @@
     setProfile(profileId) {
       if (!VEHICLE_PROFILES[profileId]) return;
       this.profileId = profileId;
-      this.recomputeInstantaneous(0.016);
+      this.vp1 = 0;
+      this.vp2 = 0;
+      this.recomputeInstantaneous(0.016, false);
     }
 
     setMode(modeId) {
@@ -511,10 +624,12 @@
       this.soc = 74.2;
       this.packTempC = clamp(this.ambientTempC + 5.5, 5, 34);
       this.elapsedSeconds = 0;
+      this.vp1 = 0.25;
+      this.vp2 = 0.35;
       this.simulateImbalance = false;
       this.simulateThermalStress = false;
       this._seedInitialHistory();
-      this.recomputeInstantaneous(0.016);
+      this.recomputeInstantaneous(0.016, false);
     }
 
     step(dtRealSeconds) {
@@ -526,7 +641,7 @@
         this.replay.elapsed += dtRealSeconds * Math.min(this.timeScale, 15);
         this._applyReplayFrame(this.replay.elapsed);
       } else {
-        this.recomputeInstantaneous(dtSim);
+        this.recomputeInstantaneous(dtSim, true);
 
         // Integrate SoC: positive powerKw = discharging, negative = charging/regen
         const effectiveKwh = this.profile.usableCapacityKwh * (this.profile.sohPercent / 100);
@@ -577,7 +692,7 @@
       }
     }
 
-    recomputeInstantaneous(dtSim) {
+    recomputeInstantaneous(dtSim, advanceRc = false) {
       const profile = this.profile;
       const mode = this.mode;
       const now = this.elapsedSeconds;
@@ -629,14 +744,25 @@
       this.powerKw = lerp(this.powerKw, targetPowerKw, slew);
       this.speedKmh = lerp(this.speedKmh, targetSpeed, slew);
 
-      // Compute OCV and terminal pack voltage under load
+      // Compute OCV, 2-RC polarization sag, and terminal pack voltage under load
       const cellOcv = getCellOcv(this.soc, profile.chemistryType);
       const packOcv = cellOcv * profile.seriesCells;
-      const rInt = getInternalResistanceOhm(profile, this.packTempC);
+      const ecm = getEcmParameters(profile, this.soc, this.packTempC);
       const approxCurrent = (this.powerKw * 1000) / Math.max(packOcv, 200);
       this.packCurrent = approxCurrent;
+      this.packOcvV = packOcv;
+
+      if (advanceRc && dtSim > 0) {
+        const a1 = 1 - Math.exp(-dtSim / ecm.tau1);
+        const a2 = 1 - Math.exp(-dtSim / ecm.tau2);
+        this.vp1 = this.vp1 * (1 - a1) + approxCurrent * ecm.r1 * a1;
+        this.vp2 = this.vp2 * (1 - a2) + approxCurrent * ecm.r2 * a2;
+      }
+
+      this.ohmicSagV = approxCurrent * ecm.r0;
+      this.rcSagV = this.vp1 + this.vp2;
       this.packVoltage = clamp(
-        packOcv - approxCurrent * rInt,
+        packOcv - this.ohmicSagV - this.rcSagV,
         profile.minVoltage * 0.9,
         profile.maxVoltage * 1.03
       );
@@ -770,6 +896,8 @@
       if (maxT > 45) alerts.push({ level: 'critical', text: `Thermal Derating Active (${maxT.toFixed(1)}°C)` });
       else if (this.packTempC < 5) alerts.push({ level: 'warn', text: 'Cold Pack — Regen & DC Rate Limited' });
 
+      const hppc = getHppcPowerLimits(this.soc, this.packTempC, profile);
+
       return {
         profile,
         mode: effectiveMode,
@@ -781,6 +909,9 @@
         rangeKm,
         powerKw: this.powerKw,
         packVoltage: this.packVoltage,
+        packOcvV: this.packOcvV,
+        ohmicSagV: this.ohmicSagV,
+        rcSagV: this.rcSagV,
         packCurrent: this.packCurrent,
         speedKmh: this.speedKmh,
         efficiencyWhKm: this.efficiencyWhKm,
@@ -799,9 +930,11 @@
         modules: this.modules,
         history: this.history,
         alerts,
-        internalResistanceMohm: Math.round(
-          getInternalResistanceOhm(profile, this.packTempC) * 1000
-        ),
+        internalResistanceMohm: Math.round(hppc.r0Ohm * 1000),
+        r0Mohm: Math.round(hppc.r0Ohm * 1000),
+        r10sMohm: Math.round(hppc.r10sOhm * 1000),
+        pLimitInstKw: hppc.instPowerKw,
+        pLimit10sKw: hppc.pulse10sPowerKw,
       };
     }
 
@@ -827,5 +960,8 @@
     estimateRangeKm,
     getCellOcv,
     parseTelemetryCsv,
+    getEcmParameters,
+    getHppcPulseResistanceOhm,
+    getHppcPowerLimits,
   };
 })(window);

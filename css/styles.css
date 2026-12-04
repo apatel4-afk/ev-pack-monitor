@@ -542,6 +542,14 @@ body {
   color: var(--text-primary);
 }
 
+.flow-val.accent-text {
+  color: var(--accent-solid);
+}
+
+.hppc-capability-row {
+  padding-top: 12px;
+}
+
 .flow-divider {
   width: 1px;
   height: 28px;

@@ -53,6 +53,9 @@
       crateReadout: document.getElementById('crate-readout'),
       etaLabel: document.getElementById('eta-label'),
       etaReadout: document.getElementById('eta-readout'),
+      pLimitInst: document.getElementById('p-limit-inst'),
+      pLimit10s: document.getElementById('p-limit-10s'),
+      rcSagReadout: document.getElementById('rc-sag-readout'),
 
       deltaMv: document.getElementById('delta-mv'),
       rintMohm: document.getElementById('rint-mohm'),
@@ -198,9 +201,12 @@
         if (type === 'charge') {
           dom.curveTitle.textContent = 'DC Fast Charge Taper Curve';
           dom.curveSub.textContent = 'CC-CV power envelope vs. SoC at current pack temperature';
-        } else {
+        } else if (type === 'range') {
           dom.curveTitle.textContent = 'Range Sensitivity vs. Speed';
           dom.curveSub.textContent = 'Solid: current ambient temp · Dashed: 21°C reference';
+        } else {
+          dom.curveTitle.textContent = 'HPPC Power Capability (Inst. vs 10s)';
+          dom.curveSub.textContent = 'Solid: Instantaneous (0.1s) · Dashed: 10s pulse limit at pack temp';
         }
       });
     });
@@ -367,9 +373,15 @@
         dom.etaReadout.textContent = formatDuration(snap.eta80Mins);
       }
 
+      dom.pLimitInst.textContent = `${Math.round(snap.pLimitInstKw)} kW`;
+      dom.pLimit10s.textContent = `${Math.round(snap.pLimit10sKw)} kW`;
+      const sagSigned = snap.rcSagV >= 0 ? -snap.rcSagV : Math.abs(snap.rcSagV);
+      const sagPrefix = sagSigned > 0.05 ? '+' : '';
+      dom.rcSagReadout.textContent = `${sagPrefix}${sagSigned.toFixed(1)} V`;
+
       // Module Matrix stats
       dom.deltaMv.textContent = `${snap.deltaMv} mV`;
-      dom.rintMohm.textContent = `${snap.internalResistanceMohm} mΩ`;
+      dom.rintMohm.textContent = `${snap.r0Mohm} / ${snap.r10sMohm} mΩ`;
       dom.minCellV.textContent = `${snap.minCellV.toFixed(3)} V`;
       dom.maxCellV.textContent = `${snap.maxCellV.toFixed(3)} V`;
 
@@ -380,7 +392,7 @@
 
       // 4-Tile Telemetry Strip
       dom.packVoltage.textContent = snap.packVoltage.toFixed(1);
-      dom.packVoltageSub.textContent = `Nominal ${snap.profile.nominalVoltage}V · ${snap.profile.seriesCells}S`;
+      dom.packVoltageSub.textContent = `OCV ${snap.packOcvV.toFixed(1)}V · ${snap.profile.seriesCells}S`;
 
       const cSign = snap.packCurrent > 0.1 ? '+' : '';
       dom.packCurrent.textContent = `${cSign}${snap.packCurrent.toFixed(1)}`;

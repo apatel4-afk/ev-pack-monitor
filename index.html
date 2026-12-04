@@ -280,6 +280,24 @@
               <span class="flow-val tabular" id="eta-readout">4 min</span>
             </div>
           </div>
+
+          <!-- HPPC Instantaneous vs. 10-Second Pulse Capability -->
+          <div class="battery-flow-footer hppc-capability-row" aria-label="HPPC Discharge Power Limits">
+            <div class="flow-item">
+              <span class="flow-label">Inst. Power Limit (0.1s)</span>
+              <span class="flow-val tabular accent-text" id="p-limit-inst">310 kW</span>
+            </div>
+            <div class="flow-divider"></div>
+            <div class="flow-item">
+              <span class="flow-label">10s Pulse Limit (HPPC)</span>
+              <span class="flow-val tabular" id="p-limit-10s">248 kW</span>
+            </div>
+            <div class="flow-divider"></div>
+            <div class="flow-item">
+              <span class="flow-label">RC Polarization Sag</span>
+              <span class="flow-val tabular" id="rc-sag-readout">-0.6 V</span>
+            </div>
+          </div>
         </article>
 
         <!-- 16-Module Cell Balance & Thermal Matrix Card -->
@@ -293,7 +311,7 @@
             </div>
             <div class="matrix-kpis">
               <span class="kpi-chip">ΔV <strong id="delta-mv" class="tabular">9 mV</strong></span>
-              <span class="kpi-chip">R<sub>int</sub> <strong id="rint-mohm" class="tabular">42 mΩ</strong></span>
+              <span class="kpi-chip">R<sub>0</sub> / R<sub>10s</sub> <strong id="rint-mohm" class="tabular">42 / 64 mΩ</strong></span>
             </div>
           </div>
 
@@ -393,6 +411,7 @@
             <div class="segmented-pill compact" id="curve-mode-tabs" role="tablist">
               <button type="button" class="pill-btn active" data-curve="charge">Charge Curve</button>
               <button type="button" class="pill-btn" data-curve="range">Range Sensitivity</button>
+              <button type="button" class="pill-btn" data-curve="hppc">HPPC Power</button>
             </div>
           </div>
           <div class="canvas-wrap">

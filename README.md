@@ -15,10 +15,11 @@ Most battery indicators on the web are just static percentage bars. In a real EV
 - **Segmented SVG Battery Graphic (`js/battery-graphics.js`)**: 10-block cell mask with 60fps interpolated fill, dynamic semantic colors (Discharge, Regen, Charging, Reserve, Critical), animated charge/regen shimmer, and an adjustable Charge Limit marker.
 - **Physics & Pack Model (`js/telemetry-model.js`)**:
   - Three reference pack architectures: **400V NMC 811 (77.4 kWh / 108S)**, **800V High-Power NMC (93.7 kWh / 216S)**, and **400V LiFePO4 LFP (57.5 kWh / 115S)**.
-  - Open-Circuit Voltage (OCV) lookup curves with temperature- and SoH-adjusted internal resistance ($V_{\text{term}} = V_{\text{ocv}}(\text{SoC}) - I \cdot R_{\text{int}}(T, \text{SoH})$).
+  - Open-Circuit Voltage (OCV) lookup curves paired with a **2-RC Thevenin ECM** ($V_{\text{term}} = V_{\text{ocv}}(\text{SoC}) - I \cdot R_0 - V_{p1} - V_{p2}$) capturing both instantaneous ohmic drop and slower multi-second RC polarization buildup/relaxation.
+  - **HPPC Power Capability Mapping**: Computes side-by-side **Instantaneous (0.1s)** and **10-Second Pulse** discharge power limits across SoC and pack temperature ($R_{\text{pulse}}(\Delta t) = R_0 + R_1(1 - e^{-\Delta t / \tau_1}) + R_2(1 - e^{-\Delta t / \tau_2})$).
   - CC–CV DC fast-charging taper curve with numerical ETA integration and cold-pack regenerative braking limits.
   - 16-module voltage and thermal matrix with interactive fault injection (*Cell Imbalance* and *Thermal Stress*).
-- **Custom Canvas Charts (`js/charts.js`)**: Rolling time-series telemetry (`Power`, `SoC`, `Voltage`, `Temp`) plus switchable **DC Fast Charge Taper** and **Range vs. Speed** sensitivity curves with crosshair hover tooltips.
+- **Custom Canvas Charts (`js/charts.js`)**: Rolling time-series telemetry (`Power`, `SoC`, `Voltage`, `Temp`) plus switchable **DC Fast Charge Taper**, **Range vs. Speed**, and **HPPC Power Capability (Inst. vs 10s)** curves with crosshair hover tooltips.
 - **CSV Export & Drive-Cycle Replay (`js/app.js`)**: Export recorded telemetry to `.csv`, replay the built-in mixed city/highway/regen/DC-charge trace, or import any exported `.csv` log back into the visualizer.
 
 ## Design Decisions & Trade-Offs

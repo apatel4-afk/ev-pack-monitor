@@ -36,6 +36,8 @@
       estimateRangeKm,
       getCellOcv,
       parseTelemetryCsv,
+      getHppcPulseResistanceOhm,
+      getHppcPowerLimits,
       VEHICLE_PROFILES,
     } = window.EVTelemetry;
 
@@ -84,6 +86,34 @@
     assert(eng.replay.active === true, 'Sample drive cycle activates replay mode');
     eng.step(0.1);
     assert(eng.replay.elapsed > 0, 'Replay clock advances on step()');
+
+    // 8. 2-RC ECM polarization sag & HPPC pulse power limits
+    const r01 = getHppcPulseResistanceOhm(nmc, 50, 25, 0.1);
+    const r10s = getHppcPulseResistanceOhm(nmc, 50, 25, 10.0);
+    assert(r10s > r01, `HPPC 10s pulse resistance exceeds 0.1s ohmic (${(r10s * 1000).toFixed(1)} mΩ > ${(r01 * 1000).toFixed(1)} mΩ)`);
+
+    const hppcWarm = getHppcPowerLimits(50, 25, nmc);
+    const hppcCold = getHppcPowerLimits(50, -5, nmc);
+    assert(
+      hppcWarm.instPowerKw > hppcWarm.pulse10sPowerKw,
+      `Instantaneous power limit exceeds 10s pulse limit (${hppcWarm.instPowerKw.toFixed(0)} kW > ${hppcWarm.pulse10sPowerKw.toFixed(0)} kW)`
+    );
+    assert(
+      hppcWarm.pulse10sPowerKw > hppcCold.pulse10sPowerKw,
+      `Cold temp (-5°C) reduces 10s HPPC power limit (${hppcCold.pulse10sPowerKw.toFixed(0)} kW < ${hppcWarm.pulse10sPowerKw.toFixed(0)} kW)`
+    );
+
+    const engSag = new EVTelemetryEngine();
+    engSag.setMode('sport');
+    engSag.step(0.05);
+    const sagEarly = engSag.rcSagV;
+    for (let i = 0; i < 80; i++) engSag.step(0.05);
+    assert(engSag.rcSagV > sagEarly, `Sustained load builds RC polarization sag (${engSag.rcSagV.toFixed(2)} V > ${sagEarly.toFixed(2)} V)`);
+
+    engSag.setMode('idle');
+    const sagBeforeRelax = engSag.rcSagV;
+    for (let i = 0; i < 100; i++) engSag.step(0.05);
+    assert(engSag.rcSagV < sagBeforeRelax, `Idle mode relaxes RC polarization sag (${engSag.rcSagV.toFixed(2)} V < ${sagBeforeRelax.toFixed(2)} V)`);
 
     out.innerHTML += `\nSummary: ${passed} passed, ${failed} failed.`;
   </script>
